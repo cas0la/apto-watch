@@ -67,9 +67,11 @@ class Store:
             out.update({r["id"]: r for r in rows})
         return out
 
-    def listings_missing_details(self, limit: int) -> list[dict]:
-        return self._get("listings", {"select": "id,source,url,lat,lon", "details_at": "is.null",
-                                      "source": "in.(vivareal,zap,isci)", "active": "is.true", "limit": str(limit)})
+    def listings_missing_details(self, limit: int, sources: list[str]) -> list[dict]:
+        if not sources:
+            return []
+        return self._get("listings", {"select": "*", "details_at": "is.null", "source": f"in.({','.join(sources)})",
+                                      "active": "is.true", "order": "first_seen.desc", "limit": str(limit)})
 
     def upsert_listings(self, rows: list[dict]):
         rows = [{k: v for k, v in r.items() if k in LISTING_FIELDS} for r in rows]
@@ -100,6 +102,9 @@ class Store:
 
     def update_listing(self, listing_id: str, data: dict):
         self._patch("listings", {"id": f"eq.{listing_id}"}, {k: v for k, v in data.items() if k in LISTING_FIELDS})
+
+    def delete_listing(self, listing_id: str):
+        self.s.delete(f"{self.base}/listings", params={"id": f"eq.{listing_id}"}, timeout=30).raise_for_status()
 
     def add_price(self, listing_id: str, total: int):
         self._post("price_history", [{"listing_id": listing_id, "total": total}])
