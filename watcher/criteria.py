@@ -131,6 +131,9 @@ def rua(l: dict) -> tuple[str, frozenset] | None:
     return (nome, nums) if nome else None
 
 
+IMOBILIARIA_PROPRIA = {"ibagy", "isci", "quintoandar"}
+
+
 def mesmo_imovel(a: dict, b: dict) -> bool:
     """Dois anúncios do mesmo apartamento (outro site, ou outra imobiliária no mesmo portal).
 
@@ -139,7 +142,11 @@ def mesmo_imovel(a: dict, b: dict) -> bool:
       Sites diferentes: total a até R$ 150 (o condomínio costuma vir arredondado num deles).
       Mesmo site: só com número nos dois e total a até R$ 30 (podem ser apartamentos do mesmo prédio).
     - Sem rua num dos lados: só entre sites diferentes, mesmo bairro e total a até R$ 10.
+    - Site que é a própria imobiliária (Ibagy, Isci, QuintoAndar): dois códigos dela são duas unidades,
+      mesmo com tudo igual (ex.: dois apartamentos de 36 m² no mesmo prédio).
     """
+    if a.get("source") == b.get("source") and a.get("source") in IMOBILIARIA_PROPRIA:
+        return False
     if norm(a.get("cidade")) != norm(b.get("cidade")):
         return False
     if not a.get("area") or not b.get("area") or abs(a["area"] - b["area"]) > 3:
@@ -173,7 +180,7 @@ _MOVEL_FORA = re.compile(
     r"\b(sofas?|sofa[- ]cama|camas?( box| de casal| de solteiro)?|beliche|colchao|mesa (de jantar|com|e) |mesas e cadeiras|"
     r"cadeiras|poltronas?|rack|painel (de|da|para) tv|home theater|smart ?tv|televis(ao|or)|escrivaninha|"
     r"guarda[- ]roupas?|roupeiros?|cabeceira|criado[- ]mudo|comodas?|closet mobiliado|"
-    r"armarios? (planejados? )?(n[oa]s? |em todos os |de )?(quartos?|dormitorios?|suites?)|"
+    r"armarios? (planejados? )?(n[oa]s? |em todos os |de )?(quartos?|dormitorios?|suites?|sala)|"
     r"(moveis|armarios|planejados) em todos os ambientes)\b")
 
 
@@ -201,9 +208,18 @@ def mobilia_excede(texto: str, amenities: list | None = None) -> str | None:
         antes = t[max(0, m.start() - 12):m.start()]
         if re.search(r"\b(nao|sem|nem)\s+(e\s+|esta\s+|vem\s+)?$", antes) or not _fora_de_area_comum(t, m):
             continue
+        # "cozinha mobiliada", "cozinha e banheiro mobiliado": cozinha e banheiro podem ter armários
+        if re.search(r"\b(cozinhas?|banheiros?|lavabo)( (social|e banheiro|e cozinha|e lavanderia))?\s+$", t[max(0, m.start() - 30):m.start()]):
+            continue
+        # aviso de foto: "mobília nas imagens não significa que o imóvel será locado mobiliado"
+        if re.search(r"nao significa|nao (sera|e|vai ser) (locad|alugad|entregue|comercializad)", t[max(0, m.start() - 90):m.start()]):
+            continue
         return "mobiliado"
     t = re.sub(r"\bde mesa\b", " ", t)  # "fogão de mesa", "cooktop de mesa"
     for m in _MOVEL_FORA.finditer(t):
+        # "na sala cabe mesa de jantar e sofá": fala do espaço, não do móvel
+        if re.search(r"\b(cabem?|espaco (para|pra)|lugar (para|pra))\b[^.;,:\n]*$", t[max(0, m.start() - 50):m.start()]):
+            continue
         if _fora_de_area_comum(t, m):
             return f"mobília além de cozinha e banheiro ({m.group(0).strip()})"
     return None

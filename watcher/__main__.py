@@ -4,6 +4,7 @@
     python -m watcher --test-telegram   # manda uma mensagem de teste para o canal
     python -m watcher --ingest coleta.json   # importa a coleta assistida dos portais (ver .claude/skills)
     python -m watcher --if-requested   # só roda se alguém tocou em "Buscar agora" na página (timer de 5 min)
+    python -m watcher --detalhes 120   # só lê o detalhe dos anúncios gravados que ainda não têm (Ibagy, Isci)
 """
 from __future__ import annotations
 
@@ -18,7 +19,8 @@ from pathlib import Path
 import yaml
 from dotenv import load_dotenv
 
-from .run import ingest_file, process, run
+from .http import PoliteClient
+from .run import backfill_details, ingest_file, process, run
 from .store import Store, supabase_env
 from .telegram import Telegram
 
@@ -50,6 +52,7 @@ def main() -> int:
     p.add_argument("--test-telegram", action="store_true")
     p.add_argument("--ingest", metavar="ARQUIVO", help="JSON da coleta assistida")
     p.add_argument("--if-requested", action="store_true", help="só roda se houver pedido de 'Buscar agora'")
+    p.add_argument("--detalhes", type=int, metavar="N", help="lê até N páginas de detalhe pendentes e sai")
     p.add_argument("--config", default=str(ROOT / "config.yaml"))
     args = p.parse_args()
 
@@ -74,6 +77,15 @@ def main() -> int:
             print(problem + " Para testar sem gravar, use --dry-run.")
             return 1
         store = Store(url, key)
+
+    if args.detalhes:
+        if store is None:
+            print("--detalhes grava no Supabase; não combina com --dry-run.")
+            return 1
+        client = PoliteClient(cfg["user_agent"], cfg.get("delay_seconds", 10))
+        summary = backfill_details(cfg, store, client, args.detalhes, {"details": 0, "removed": 0})
+        print(json.dumps(summary, ensure_ascii=False))
+        return 0
 
     if args.ingest:
         if store is None:

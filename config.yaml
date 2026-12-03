@@ -102,12 +102,13 @@ searches:
     modo: assistido
     url: "https://www.vivareal.com.br/aluguel/santa-catarina/florianopolis/apartamento_residencial/?banheiros=1,2,3,4&vagas=1,2,3,4&precoMaximo=3500"
   # OLX: pe = preço máximo do aluguel, bas = banheiros a partir de, gsp = vagas a partir de (teste de 16/11/2026).
+  # Desde 25/11/2026 a OLX redireciona o caminho antigo (florianopolis-e-regiao/grande-florianopolis/<cidade>) para estado-sc/<cidade>.
   - source: olx
     modo: assistido
-    url: "https://www.olx.com.br/imoveis/aluguel/apartamentos/estado-sc/florianopolis-e-regiao/grande-florianopolis/palhoca?pe=3500&bas=1&gsp=1"
+    url: "https://www.olx.com.br/imoveis/aluguel/apartamentos/estado-sc/palhoca?pe=3500&bas=1&gsp=1"
   - source: olx
     modo: assistido
-    url: "https://www.olx.com.br/imoveis/aluguel/apartamentos/estado-sc/florianopolis-e-regiao/grande-florianopolis/sao-jose?pe=3500&bas=1&gsp=1"
+    url: "https://www.olx.com.br/imoveis/aluguel/apartamentos/estado-sc/sao-jose?pe=3500&bas=1&gsp=1"
   - source: olx
     modo: assistido
     url: "https://www.olx.com.br/imoveis/aluguel/apartamentos/estado-sc/florianopolis?pe=3500&bas=1&gsp=1"

@@ -145,7 +145,7 @@ class FakeStore:
     def listings_by_id(self, ids):
         return {i: self.rows[i] for i in ids if i in self.rows}
 
-    def listings_missing_details(self, limit):
+    def listings_missing_details(self, limit, sources=None):
         return []
 
     def find_duplicate(self, l, key):
@@ -457,3 +457,108 @@ def test_base_ok_com_mobilia_e_temporada():
     assert criteria.base_ok({**l, "descricao": "Apartamento mobiliado"}, crit) == (False, "mobiliado")
     assert criteria.base_ok({**l, "title": "Temporada verão"}, crit)[1].startswith("temporada")
     assert criteria.base_ok({**l, "bairro": "Ponte do Imaruim"}, crit)[1].startswith("bairro")
+
+
+IBAGY_DETAIL = """<html><head><script>var dataLayer=[];var imovelDataLayer={"Codigo":"115544","BanheiroSocialQtd":"2",
+"AceitaPet":"Nao","Latitude":"","Longitude":"","DescricaoWeb":"Apartamento semi mobiliado com arm\\u00e1rios na cozinha.",
+"Caracteristicas":{"Semi Mobiliado":"Sim","Mobiliado":"Nao","Permite Pet":"Nao","Cozinha Armarios":"Sim","Sala Armarios":"Nao",
+"Sacada":"Sim","Andar Do Apto":"3"},"InfraEstrutura":{"Elevador":"Sim","Gas Central":"Sim"},
+"FotosWebp":{"45":{"Foto":"https://rocketstatic4.com.br/media/ibagy/imo-fotos/115544/a.jpg.webp?v=1"},
+"29":{"Foto":"https://rocketstatic4.com.br/media/ibagy/imo-fotos/115544/b.jpg.webp?v=1"}}};</script></head>
+<body><iframe src="https://www.google.com/maps/embed/v1/place?key=K&q=-27.6798412, -48.6597214&zoom=16"></iframe></body></html>"""
+
+
+def test_ibagy_detail():
+    d = ibagy.parse_detail(IBAGY_DETAIL)
+    assert d["banheiros"] == 2 and d["descricao"].startswith("Apartamento semi mobiliado")
+    assert d["amenities"] == ["3º andar", "Semimobiliado", "Armários na cozinha", "Sacada", "Elevador", "Gás central"]
+    assert "Aceita animais" not in d["amenities"]  # "Nao" é o padrão do site: não diz nada
+    assert (d["lat"], d["lon"]) == (-27.6798412, -48.6597214) and len(d["photos"]) == 2
+    assert criteria.mobilia_excede(d["descricao"], d["amenities"]) is None
+    mob = ibagy.parse_detail(IBAGY_DETAIL.replace('"Mobiliado":"Nao"', '"Mobiliado":"Sim"')
+                             .replace('"Semi Mobiliado":"Sim"', '"Semi Mobiliado":"Nao"').replace("semi mobiliado", "novo"))
+    assert criteria.mobilia_excede(mob["descricao"], mob["amenities"]) == "mobiliado"
+    assert criteria.mobilia_excede("semimobiliado", ["Armários na sala"])
+
+
+def test_backfill_removes_furnished(monkeypatch):
+    row = {"id": "ibagy-1", "source": "ibagy", "url": "https://ibagy.com.br/imovel/1/", "cidade": "Palhoça",
+           "bairro": "Pedra Branca", "rent": 2000, "cond": 300, "total": 2300, "banheiros": 1, "vagas": 1}
+    fav = {**row, "id": "ibagy-2"}
+    store = FakeStore()
+    store.missing = [row, fav]
+    store.listings_missing_details = lambda limit, sources=None: store.missing
+    store.deleted = []
+    store.delete_listing = store.deleted.append
+    store._marks = {"ibagy-2": {"status": "fav"}}
+    monkeypatch.setattr(runmod, "fetch_details", lambda c, l: {"details_at": "x", "descricao": "Apartamento mobiliado"})
+    cfg = {"criteria": CRIT, "detail_limit": 5, "searches": [{"source": "ibagy", "url": "u"}]}
+    s = runmod.process(cfg, store, None, {}, [], client=object())
+    assert store.deleted == ["ibagy-1"] and s["removed"] == 1
+    assert [u[0] for u in store.updates] == ["ibagy-2"]  # favorito fica, com o detalhe gravado
+
+
+def test_sem_undefined():
+    assert runmod._sem_undefined("$undefined, $undefined") is None
+    assert runmod._sem_undefined("Rua Jornalista Orion Augusto Platt, $undefined") == "Rua Jornalista Orion Augusto Platt"
+    assert runmod._sem_undefined("$undefined, $undefined - Pedra Branca, Palhoça - SC") == "Pedra Branca, Palhoça - SC"
+    assert runmod._sem_undefined("Rua A, 10") == "Rua A, 10"
+
+
+def _conv():
+    import importlib.util
+    from pathlib import Path
+    p = Path(__file__).resolve().parent.parent / "scripts" / "converte_coleta.py"
+    spec = importlib.util.spec_from_file_location("converte_coleta", p)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_converte_vivareal():
+    cv = _conv()
+    h = "a" * 32
+    o = {"id": "2488203777", "title": "Apartamento para alugar", "adv": "Reis & Godoy Imóveis Ltda",
+         "href": "https://www.vivareal.com.br/imovel/x-id-2488203777/",
+         "prices": {"rental": {"iptu": 50, "value": 2000, "condominium": 300, "period": "MONTHLY"}},
+         "address": {"city": "Palhoça", "neighborhood": "Pedra Branca", "street": "$undefined", "streetNumber": "$undefined",
+                     "isApproximateLocation": False, "coordinates": {"latitude": -27.6, "longitude": -48.6}},
+         "amenities": {"usableAreas": [60], "bedrooms": [2], "bathrooms": [2], "parkingSpaces": [1], "unitFloor": 3,
+                       "values": ["PETS_ALLOWED", "BEDROOM_WARDROBE", "NEAR_SCHOOL"]},
+         "images": [{"dangerousSrc": f"https://resizedimgs.vivareal.com/img/vr-listing/{h}/{{description}}.webp"}]}
+    r = cv.vivareal(o)
+    assert (r["rent"], r["cond"], r["iptu"], r["banheiros"], r["area"]) == (2000, 300, "R$ 50", 2, 60)
+    assert "street" not in r and r["addr"] == "Pedra Branca, Palhoça - SC"
+    assert r["amenities"] == ["3º andar", "Aceita animais", "Armário nos quartos"] and len(r["photos"]) == 1
+    assert criteria.mobilia_excede("", r["amenities"])  # armário nos quartos passa do limite
+    d = cv.vivareal({**o, "prices": {"rental": {"value": 200, "period": "DAILY"}}})
+    assert criteria.temporada(" ".join(d["amenities"]), d["rent"])
+
+
+def test_converte_olx():
+    cv = _conv()
+    a = {"listId": 1555929099, "url": "https://sc.olx.com.br/x-1555929099?a=1", "subject": "Apto", "priceValue": "R$ 1.800",
+         "professionalAd": True, "properties": [{"name": "condominio", "value": "R$ 269"}, {"name": "bathrooms", "value": "1"}],
+         "locationDetails": {"neighbourhood": "Bela Vista", "municipality": "Palhoça"}, "images": [{"original": "https://img/1.jpg"}]}
+    r = cv.olx(a, {"seller": "Nexa Imobiliária", "desc": "Semimobiliado"})
+    assert (r["id"], r["rent"], r["cond"], r["anunciante"], r["descricao"]) == ("olx-1555929099", 1800, 269, "Nexa Imobiliária", "Semimobiliado")
+    assert r["url"] == "https://sc.olx.com.br/x-1555929099"
+    assert cv.olx({**a, "professionalAd": False})["anunciante"] == "Particular" and "anunciante" not in cv.olx(a)
+
+
+def test_mobilia_falsos_positivos():
+    f = criteria.mobilia_excede
+    assert f("2 dormitórios, cozinha mobiliada, banheiro social") is None
+    assert f("cozinha e banheiro mobiliado, fogão e geladeira ficam") is None
+    assert f("banheiro mobiliado; área de serviço") is None
+    assert f("Mobílias nas imagens, não significa que o imóvel será locado mobiliado") is None
+    assert f("1 ampla sala, cabe mesa de jantar e mais um sofá grande") is None
+    assert f("apartamento mobiliado com 2 dormitórios") == "mobiliado"
+    assert f("sala com estante, sofá e ventilador de teto")
+
+
+def test_mesmo_imovel_imobiliaria_propria():
+    a = {"source": "ibagy", "cidade": "São José", "bairro": "Barreiros", "street": "Rua Santo Antônio, 571",
+         "area": 36, "quartos": 1, "rent": 2000, "cond": 200, "total": 2200}
+    assert not criteria.mesmo_imovel(a, {**a})  # dois códigos da Ibagy = duas unidades
+    assert criteria.mesmo_imovel(a, {**a, "source": "olx"})

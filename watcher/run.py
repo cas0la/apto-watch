@@ -19,14 +19,25 @@ from .telegram import Telegram, format_message
 
 log = logging.getLogger("apto-watch")
 MODULES = {"vivareal": vivareal, "zap": vivareal, "olx": olx, "ibagy": ibagy, "quintoandar": quintoandar, "isci": isci}
-DETAIL_SOURCES = {"vivareal", "zap", "isci"}  # fontes com página de detalhe lida pelo watcher
+DETAIL_SOURCES = {"vivareal", "zap", "isci", "ibagy"}  # fontes com página de detalhe lida pelo watcher
 JUDGE_AFTER_DETAIL = {"vivareal", "zap"}       # o card não basta para julgar: lê o detalhe antes dos critérios
 
 
 ANUNCIANTE_FONTE = {"ibagy": "Ibagy Imóveis", "isci": "Isci Imóveis", "quintoandar": "QuintoAndar"}
 
 
+def _sem_undefined(v):
+    """O payload do VivaReal marca campo vazio como "$undefined": "Rua X, $undefined" vira "Rua X"."""
+    if not isinstance(v, str) or "$undefined" not in v:
+        return v
+    v = re.sub(r"\s*,?\s*\$undefined\s*,?", ",", v).strip(" ,-")
+    return re.sub(r"\s*,\s*", ", ", v) or None
+
+
 def _normalize(l: dict) -> dict:
+    for k in ("street", "addr", "bairro", "cidade", "descricao", "title", "iptu"):
+        if k in l:
+            l[k] = _sem_undefined(l[k])
     l["regiao"] = criteria.regiao(l.get("cidade"))
     l["anunciante"] = criteria.anunciante(l.get("anunciante")) or ANUNCIANTE_FONTE.get(l.get("source"))
     if not l.get("addr"):
@@ -110,10 +121,12 @@ def ingest_file(path: str) -> tuple[dict[str, dict], list[dict]]:
 
 
 def fetch_details(client: PoliteClient, l: dict) -> dict:
-    """Completa um anúncio com a página de detalhe (VivaReal/ZAP só se o site aceitar; Isci)."""
+    """Completa um anúncio com a página de detalhe (VivaReal/ZAP só se o site aceitar; Isci; Ibagy)."""
     try:
         if l.get("source") == "isci":
             d = isci.parse_detail(client.get(l["url"]))
+        elif l.get("source") == "ibagy":
+            d = ibagy.parse_detail(client.get(l["url"]))
         else:
             d = vivareal.parse_detail(client.get(vivareal.detail_url(l["id"])))
     except NotFound:
@@ -124,6 +137,33 @@ def fetch_details(client: PoliteClient, l: dict) -> dict:
     if d.get("descricao") or d.get("amenities"):  # anúncio já gravado: o pet também vem do texto novo
         d["pet"], d["pet_neg"] = criteria.pet_status(" ".join([d.get("descricao") or "", " ".join(d.get("amenities") or [])]))
     return d
+
+
+def backfill_details(cfg: dict, store: Store, client: PoliteClient, budget: int, summary: dict) -> dict:
+    """Lê o detalhe dos anúncios já gravados que ainda não têm (fontes automáticas, mais novos primeiro)."""
+    crit = cfg["criteria"]
+    # Só fontes que o watcher lê sozinho: VivaReal/ZAP recusam o robô e travariam a fila.
+    auto = {s["source"] for s in cfg["searches"] if s.get("modo", "auto") == "auto"}
+    favs = None
+    for row in store.listings_missing_details(budget, sorted(DETAIL_SOURCES & auto)):
+        try:
+            d = fetch_details(client, row)
+        except Blocked as e:
+            log.warning("detalhes interrompidos: %s", e)
+            break
+        summary["details"] = summary.get("details", 0) + 1
+        # O detalhe pode revelar o que o card não mostra (mobília, temporada, banheiros): quem deixa de
+        # passar nos critérios sai, como no scripts/reaplicar_criterios.py; favorito fica.
+        ok, why = criteria.base_ok({**row, **d}, crit) if d.get("active", True) else (True, "")
+        if not ok:
+            favs = favs if favs is not None else {k for k, m in store.marks().items() if m.get("status") == "fav"}
+            if row["id"] not in favs:
+                log.info("detalhe tirou %s: %s", row["id"], why)
+                store.delete_listing(row["id"])
+                summary["removed"] = summary.get("removed", 0) + 1
+                continue
+        store.update_listing(row["id"], d)
+    return summary
 
 
 def process(cfg: dict, store: Store, tg: Telegram | None, seen: dict[str, dict], report: list[dict],
@@ -186,14 +226,7 @@ def process(cfg: dict, store: Store, tg: Telegram | None, seen: dict[str, dict],
     summary["new"], summary["drops"] = len(new_rows), len(drops)
 
     if client and detail_budget > 0:
-        for row in store.listings_missing_details(detail_budget):
-            try:
-                d = fetch_details(client, row)
-            except Blocked as e:
-                log.warning("detalhes interrompidos: %s", e)
-                break
-            store.update_listing(row["id"], d)
-            summary["details"] += 1
+        backfill_details(cfg, store, client, detail_budget, summary)
 
     if tg and tg.enabled:
         alerts = store.alerts()

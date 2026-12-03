@@ -5,6 +5,7 @@ para /busca/, que devolve os cards `.imovel-box-single` (12 por página).
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 from urllib.parse import urlsplit
@@ -91,4 +92,51 @@ def parse_list(html: str, source: str = "ibagy", assume: dict | None = None) -> 
             if item.get(k) is None:
                 item[k] = v
         out.append(item)
+    return out
+
+
+# Itens do detalhe (`imovelDataLayer`) que entram no quadro de itens. "Permite Pet"/"AceitaPet" vêm "Nao" em
+# todos os anúncios conferidos (25/11/2026), então só o "Sim" conta.
+ITENS = {
+    "Mobiliado": "Mobiliado", "Semi Mobiliado": "Semimobiliado", "Cozinha Armarios": "Armários na cozinha",
+    "Sala Armarios": "Armários na sala", "Area Servico": "Área de serviço", "Churrasqueira": "Churrasqueira",
+    "Sacada": "Sacada", "Varanda": "Varanda", "Lavabo": "Lavabo", "Split": "Ar-condicionado split",
+    "Ar Condicionado": "Ar-condicionado", "Agua Quente": "Água quente", "Reformado": "Reformado",
+    "Elevador": "Elevador", "Gas Central": "Gás central", "Interfone": "Interfone", "Portaria24 Hrs": "Portaria 24h",
+    "Salao Festas": "Salão de festas", "Playground": "Playground", "Piscina Adulto": "Piscina", "Sala Fitness": "Academia",
+    "Pet Place": "Espaço pet", "Lavanderia": "Lavanderia",
+}
+
+
+def _data_layer(html: str) -> dict:
+    i = html.find("var imovelDataLayer=")
+    if i < 0:
+        return {}
+    return json.JSONDecoder().raw_decode(html[i + len("var imovelDataLayer="):])[0]
+
+
+def parse_detail(html: str) -> dict:
+    """Descrição, itens, banheiros (o card não mostra), coordenadas e fotos da página do imóvel."""
+    d = _data_layer(html)
+    flags = {**(d.get("Caracteristicas") or {}), **(d.get("InfraEstrutura") or {})}
+    sim = lambda v: str(v).strip().lower() == "sim"  # noqa: E731
+    am = [lbl for k, lbl in ITENS.items() if sim(flags.get(k))]
+    andar = str(flags.get("Andar Do Apto") or "").strip()
+    if andar:
+        am.insert(0, "Térreo" if andar.lower().startswith("t") else f"{andar}º andar")
+    if sim(d.get("AceitaPet")) or sim(flags.get("Permite Pet")):
+        am.append("Aceita animais")
+    out: dict = {"descricao": (d.get("DescricaoWeb") or "").strip() or None, "amenities": list(dict.fromkeys(am))}
+    ban = _int(d.get("BanheiroSocialQtd"))
+    if ban:
+        out["banheiros"] = ban
+    lat, lon = d.get("Latitude"), d.get("Longitude")
+    if not (lat and lon):
+        g = re.search(r"maps/embed/v1/place\?[^\"']*?q=(-?\d+\.\d+),\s*(-?\d+\.\d+)", html)
+        lat, lon = (g.group(1), g.group(2)) if g else (None, None)
+    if lat and lon:
+        out["lat"], out["lon"] = float(lat), float(lon)
+    fotos = [f.get("Foto") for f in (d.get("FotosWebp") or {}).values() if isinstance(f, dict) and f.get("Foto")]
+    if fotos:
+        out["photos"] = list(dict.fromkeys(f.split("?")[0] for f in fotos))[:30]
     return out
